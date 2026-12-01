@@ -7,6 +7,10 @@ import java.sql.Statement;
 /**
  * The fan writes that automatic control made, with the reason, so another service (husstemme) can show what the unit
  * did on its own. Writes that come in through the API are not here: the caller already knows about them.
+ *
+ * <p>The id is the command's time in epoch milliseconds, or one more than the highest id when that is larger. Ids
+ * therefore only go up, also across a service restart, and a database that is restored from a backup or replaced
+ * still gives new commands ids above the ids that a reader saw before. Only a clock that goes back breaks this.
  */
 final class FanCommandLog {
     static final int MAX_PER_PAGE = 500;
@@ -20,7 +24,7 @@ final class FanCommandLog {
     static void ensureTable(Connection connection) throws SQLException {
         try (Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE IF NOT EXISTS fan_commands ("
-                    + "id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                    + "id INTEGER PRIMARY KEY, "
                     + "at_ms INTEGER NOT NULL, "
                     + "from_speed INTEGER, "
                     + "to_speed INTEGER NOT NULL, "
@@ -31,23 +35,26 @@ final class FanCommandLog {
 
     static void insert(Connection connection, FanCommand command) throws SQLException {
         try (PreparedStatement statement = connection.prepareStatement(
-                "INSERT INTO fan_commands (at_ms, from_speed, to_speed, reason, ok) VALUES (?, ?, ?, ?, ?)")) {
+                "INSERT INTO fan_commands (id, at_ms, from_speed, to_speed, reason, ok) "
+                        + "SELECT MAX(?, COALESCE(MAX(id), 0) + 1), ?, ?, ?, ?, ? FROM fan_commands")) {
             statement.setLong(1, command.atMillis());
+            statement.setLong(2, command.atMillis());
             if (command.fromSpeed() >= 0) {
-                statement.setInt(2, command.fromSpeed());
+                statement.setInt(3, command.fromSpeed());
             } else {
-                statement.setNull(2, java.sql.Types.INTEGER);
+                statement.setNull(3, java.sql.Types.INTEGER);
             }
-            statement.setInt(3, command.toSpeed());
-            statement.setString(4, command.reason());
-            statement.setInt(5, command.ok() ? 1 : 0);
+            statement.setInt(4, command.toSpeed());
+            statement.setString(5, command.reason());
+            statement.setInt(6, command.ok() ? 1 : 0);
             statement.executeUpdate();
         }
     }
 
     /**
      * Commands with an id above {@code afterId}, oldest first, at most {@link #MAX_PER_PAGE}. {@code latest} is the
-     * highest id in the table. A reader whose cursor is above it knows the database was replaced.
+     * highest id in the table, or 0 when the table is empty. It is below a reader's cursor after a restore from a
+     * backup or after all commands expired. New commands still get higher ids than the cursor.
      */
     static String json(Connection connection, long afterId) throws SQLException {
         long latest = 0;
@@ -78,6 +85,22 @@ final class FanCommandLog {
             }
         }
         return json.append("]}").toString();
+    }
+
+    /** The {@code after} cursor in a query string. 0 when it is missing or negative, -1 when it is not a whole number. */
+    static long parseAfter(String query) {
+        long after = 0;
+        if (query == null) return after;
+        for (String part : query.split("&")) {
+            if (part.startsWith("after=")) {
+                try {
+                    after = Math.max(0, Long.parseLong(part.substring(6)));
+                } catch (NumberFormatException e) {
+                    return -1;
+                }
+            }
+        }
+        return after;
     }
 
     static int deleteExpired(Connection connection, long nowMillis) throws SQLException {
