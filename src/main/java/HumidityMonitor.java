@@ -161,6 +161,7 @@ public class HumidityMonitor {
     private final java.util.concurrent.ConcurrentLinkedDeque<FanCommandLog.FanCommand> pendingFanCommands =
             new java.util.concurrent.ConcurrentLinkedDeque<>();
     private static final int MAX_PENDING_FAN_COMMANDS = 200;
+    private final Object fanCommandFlushLock = new Object();
     private boolean setpointReadbackUnavailableLogged = false;
     private boolean setpointReadbackAvailable = false;
     private boolean zeroSetpointReadbackLogged = false;
@@ -1156,12 +1157,13 @@ public class HumidityMonitor {
             }
             result = pollWithFreshConnection(baselines);
         }
+        // Also after a failed poll: the fan write can come before the error.
+        flushFanCommands();
         if (result == null) {
             return;
         }
 
         persistControlState(controlStateSnapshot());
-        flushFanCommands();
 
         if (saveToDatabase(result)) {
             log("Logged: Humidity=" + result.humidity() + "%, Temp=" + result.tempSupply() + "C, RPM="
@@ -1762,13 +1764,13 @@ public class HumidityMonitor {
         } catch (Exception e) {
             logError("Failed to set fan speed: " + e.getMessage());
         } finally {
-            recordFanCommand(new FanCommandLog.FanCommand(nowMillis, observedFanSpeed, targetSpeed, reason, written));
-            if (!written) reason += " + Fan command failed";
             // Record the attempt even when the write failed, so a broken link is paced the same way
             // as a rejected setpoint instead of being retried on every poll.
             lastFanCommandTime = nowMillis;
             fanCommandFeedback = new FanCommandFeedback(decision.attempts(), -1);
         }
+        recordFanCommand(new FanCommandLog.FanCommand(nowMillis, observedFanSpeed, targetSpeed, reason, written));
+        if (!written) reason += " + Fan command failed";
 
         if (fanCommandFeedback.attempts() > FAN_PACING.attemptsBeforeBackoff()) {
             log(String.format(Locale.ROOT,
@@ -2371,7 +2373,10 @@ public class HumidityMonitor {
         if (!databaseReady) {
             return;
         }
-        Thread saver = new Thread(() -> persistControlState(controlStateSnapshot()), "shutdown-save");
+        Thread saver = new Thread(() -> {
+            persistControlState(controlStateSnapshot());
+            flushFanCommands();
+        }, "shutdown-save");
         saver.setDaemon(true);
         saver.start();
         try {
@@ -2805,25 +2810,33 @@ public class HumidityMonitor {
         return bypassState < 0 ? "unknown" : bypassState == 1 ? "open" : "closed";
     }
 
+    /** Never throws: the log must not stop fan control. */
     private void recordFanCommand(FanCommandLog.FanCommand command) {
-        pendingFanCommands.addLast(command);
-        while (pendingFanCommands.size() > MAX_PENDING_FAN_COMMANDS) {
-            pendingFanCommands.pollFirst();
+        try {
+            pendingFanCommands.addLast(command);
+            while (pendingFanCommands.size() > MAX_PENDING_FAN_COMMANDS) {
+                pendingFanCommands.pollFirst();
+            }
+        } catch (RuntimeException e) {
+            logError("Fan command not recorded: " + e);
         }
     }
 
+    /** The poll thread and the shutdown thread can both call this. The lock stops a command being inserted twice. */
     private void flushFanCommands() {
-        if (pendingFanCommands.isEmpty()) {
-            return;
-        }
-        try (Connection conn = DriverManager.getConnection(DB_URL)) {
-            FanCommandLog.FanCommand command;
-            while ((command = pendingFanCommands.peekFirst()) != null) {
-                FanCommandLog.insert(conn, command);
-                pendingFanCommands.pollFirst();
+        synchronized (fanCommandFlushLock) {
+            if (pendingFanCommands.isEmpty()) {
+                return;
             }
-        } catch (SQLException e) {
-            // saveToDatabase reports the outage. The commands stay queued for the next poll.
+            try (Connection conn = DriverManager.getConnection(DB_URL)) {
+                FanCommandLog.FanCommand command;
+                while ((command = pendingFanCommands.peekFirst()) != null) {
+                    FanCommandLog.insert(conn, command);
+                    pendingFanCommands.pollFirst();
+                }
+            } catch (SQLException | RuntimeException e) {
+                // saveToDatabase reports a database outage. The commands stay queued for the next poll.
+            }
         }
     }
 
@@ -2838,19 +2851,10 @@ public class HumidityMonitor {
                 sendError(t, 405, "Method Not Allowed");
                 return;
             }
-            long after = 0;
-            String query = t.getRequestURI().getQuery();
-            if (query != null) {
-                for (String part : query.split("&")) {
-                    if (part.startsWith("after=")) {
-                        try {
-                            after = Math.max(0, Long.parseLong(part.substring(6)));
-                        } catch (NumberFormatException e) {
-                            sendError(t, 400, "Invalid after");
-                            return;
-                        }
-                    }
-                }
+            long after = FanCommandLog.parseAfter(t.getRequestURI().getQuery());
+            if (after < 0) {
+                sendError(t, 400, "after must be a whole number");
+                return;
             }
             String json;
             try (Connection conn = DriverManager.getConnection(DB_URL)) {
@@ -2866,9 +2870,9 @@ public class HumidityMonitor {
 
     private void cleanupOldData() {
         try (Connection conn = DriverManager.getConnection(DB_URL)) {
-            FanCommandLog.deleteExpired(conn, System.currentTimeMillis());
             int deleted = deleteExpiredReadings(conn);
             log("Cleanup: Removed " + deleted + " old records.");
+            FanCommandLog.deleteExpired(conn, System.currentTimeMillis());
         } catch (SQLException e) {
             logError("Cleanup error: " + e.getMessage());
         }
