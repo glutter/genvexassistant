@@ -6,7 +6,7 @@
 
     <groupId>com.genvex</groupId>
     <artifactId>genvex-integration</artifactId>
-    <version>1.85</version>
+    <version>1.86</version>
 
     <properties>
         <!--

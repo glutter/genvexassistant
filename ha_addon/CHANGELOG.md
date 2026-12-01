@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.86
+
+- Add `GET /api/fan/commands?after=<id>`. It returns the fan speeds that automatic control wrote. Each command has the time, the observed speed before the write, the new speed, the reason and the result. Husets stemme reads it every minute and puts the commands in its event log. A speed that an API request writes is not in the list. If the poll writes that speed again because the unit did not hold it, that write is also not in the list.
+- The id of a command is its time in epoch milliseconds, or the highest id plus 1 if that is larger. Ids only go up, also after a restart or after a restore of the database from a backup, unless the clock goes back. One answer has at most 500 commands. An `after` that is not a whole number gives 400.
+- The poll writes the commands to the new `fan_commands` table after it releases the lock on the unit. While the database is not available, up to 200 commands wait in memory. A fault in this log does not stop or delay a fan write. Fan control does not change. The service keeps the commands for 400 days.
+
 ## 1.85
 
 - Average the heat-loss guard's moisture input over the last three minutes. The guard needs at least three valid polls, so one whole-number humidity change cannot decide a probe by itself. One failed poll does not restart the average, but a gap longer than three minutes does. These checks do not change the humidity or mould safety limits.
