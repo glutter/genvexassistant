@@ -148,6 +148,44 @@ class HumidityControlPolicyTest {
                 @Override public com.sun.net.httpserver.HttpPrincipal getPrincipal() { return null; }
         }
 
+        @Test
+        void onlyAutomaticFanWritesGoInTheCommandLog() throws Exception {
+                HumidityMonitor monitor = new HumidityMonitor("unused", "unused");
+                java.util.List<Integer> writes = new java.util.ArrayList<>();
+                setMonitorField(monitor, "client", new GenvexClient("192.0.2.1", "test@example.com") {
+                        @Override
+                        public void setFanSpeed(int speed) {
+                                writes.add(speed);
+                        }
+                });
+                java.lang.reflect.Method update = HumidityMonitor.class.getDeclaredMethod("updateFanSpeed", int.class,
+                                double.class, double.class, double.class, int.class, int.class, boolean.class,
+                                int.class, int.class);
+                update.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                java.util.Deque<FanCommandLog.FanCommand> log =
+                                (java.util.Deque<FanCommandLog.FanCommand>) getMonitorField(monitor, "pendingFanCommands");
+
+                // The poll repeats a manual speed that an API request set. That is not an automatic decision.
+                setMonitorField(monitor, "manualOverrideActive", true);
+                setMonitorField(monitor, "manualOverrideSpeed", 3);
+                setMonitorField(monitor, "manualOverrideEndTime", Long.MAX_VALUE);
+                setMonitorField(monitor, "commandedFanSpeed", 1);
+                update.invoke(monitor, 50, 20.0, 10.0, 21.0, 1, 5000, false, 0, 1);
+                assertEquals(java.util.List.of(3), writes);
+                assertTrue(log.isEmpty());
+
+                // When the override ends, the poll's own return to normal speed is in the log.
+                setMonitorField(monitor, "manualOverrideActive", false);
+                setMonitorField(monitor, "lastFanCommandTime", 0L);
+                update.invoke(monitor, 50, 20.0, 10.0, 21.0, 3, 5000, false, 0, 3);
+                assertEquals(java.util.List.of(3, 1), writes);
+                assertEquals(1, log.size());
+                assertEquals(3, log.peekFirst().fromSpeed());
+                assertEquals(1, log.peekFirst().toSpeed());
+                assertTrue(log.peekFirst().ok());
+        }
+
         private static Object getMonitorField(HumidityMonitor monitor, String name) throws Exception {
                 java.lang.reflect.Field field = HumidityMonitor.class.getDeclaredField(name);
                 field.setAccessible(true);

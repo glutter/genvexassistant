@@ -1769,7 +1769,10 @@ public class HumidityMonitor {
             lastFanCommandTime = nowMillis;
             fanCommandFeedback = new FanCommandFeedback(decision.attempts(), -1);
         }
-        recordFanCommand(new FanCommandLog.FanCommand(nowMillis, observedFanSpeed, targetSpeed, reason, written));
+        // A repeat of a manual or static speed that an API request set is not an automatic decision.
+        if (automaticControl) {
+            recordFanCommand(new FanCommandLog.FanCommand(nowMillis, observedFanSpeed, targetSpeed, reason, written));
+        }
         if (!written) reason += " + Fan command failed";
 
         if (fanCommandFeedback.attempts() > FAN_PACING.attemptsBeforeBackoff()) {
