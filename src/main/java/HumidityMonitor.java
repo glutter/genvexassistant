@@ -1266,7 +1266,8 @@ public class HumidityMonitor {
             fanCommandFeedback = new FanCommandFeedback(fanCommandFeedback.attempts(), -1);
             boostRecoveryProgress.reset();
             recordFailedPoll();
-            e.printStackTrace();
+            // A unit that does not answer is an IOException with a clear message. Its stack trace was 2,300 lines each day.
+            if (!(e instanceof IOException)) e.printStackTrace();
             return null;
         } finally {
             client.disconnect();
