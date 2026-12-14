@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.87
+
+- Do not print a stack trace when the unit does not answer a poll. An `IOException`, for example `Receive timed out`, gives only the line `Error polling data: <message>`. On the station, these stack traces were 2,160 of the journal lines on 2026-12-14. Other exceptions still print their stack trace.
+
 ## 1.86
 
 - Add `GET /api/fan/commands?after=<id>`. It returns the fan speeds that automatic control wrote. Each command has the time, the observed speed before the write, the new speed, the reason and the result. Husets stemme reads it every minute and puts the commands in its event log. A speed that an API request writes is not in the list. If the poll writes that speed again because the unit did not hold it, that write is also not in the list.
